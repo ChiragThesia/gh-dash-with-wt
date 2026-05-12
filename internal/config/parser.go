@@ -202,6 +202,16 @@ type RepoConfig struct {
 	PrsRefetchIntervalSeconds      int `yaml:"prsRefetchIntervalSeconds,omitempty"`
 }
 
+// WorktreeConfig configures the built-in worktree session manager.
+// Set Store to the same path as ~/.wt/config.json "store" to inherit
+// all sessions created by the wt CLI without any migration.
+type WorktreeConfig struct {
+	Store  string            `yaml:"store,omitempty"`
+	IDE    string            `yaml:"ide,omitempty"`
+	IdeCmd string            `yaml:"ideCmd,omitempty"`
+	Repos  map[string]string `yaml:"repos,omitempty"`
+}
+
 type Keybinding struct {
 	Key     string `yaml:"key"`
 	Command string `yaml:"command,omitempty"`
@@ -322,6 +332,7 @@ type Config struct {
 	IssuesSections           []IssuesSectionConfig        `yaml:"issuesSections"`
 	NotificationsSections    []NotificationsSectionConfig `yaml:"notificationsSections"`
 	Repo                     RepoConfig                   `yaml:"repo,omitempty"`
+	Worktrees                WorktreeConfig               `yaml:"worktrees,omitempty"`
 	Defaults                 Defaults                     `yaml:"defaults"`
 	Keybindings              Keybindings                  `yaml:"keybindings"`
 	RepoPaths                map[string]string            `yaml:"repoPaths"`
