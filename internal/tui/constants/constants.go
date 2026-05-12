@@ -57,6 +57,9 @@ const (
 	OpenIcon           = ""
 	SelectionIcon      = "→"
 
+	WorktreeIcon   = "⌂" // U+2302 — session exists locally
+	NoWorktreeIcon = "·" // U+00B7 — no local session
+
 	AutocompleteColumnGap              = 2
 	AutocompleteMinValueWidth          = 8
 	AutocompleteMinDetailWidth         = 10

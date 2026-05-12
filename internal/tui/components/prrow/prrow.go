@@ -23,6 +23,7 @@ type PullRequest struct {
 	Branch         git.Branch
 	Columns        []table.Column
 	ShowAuthorIcon bool
+	HasWorktree    bool
 }
 
 func (pr *PullRequest) getTextStyle() lipgloss.Style {
@@ -130,6 +131,14 @@ func (pr *PullRequest) renderCiStatus() string {
 		ciCellStyle = ciCellStyle.Foreground(pr.Ctx.Theme.FaintText)
 		return ciCellStyle.Render(constants.EmptyIcon)
 	}
+}
+
+func (pr *PullRequest) renderWorktreeStatus() string {
+	style := pr.getTextStyle()
+	if pr.HasWorktree {
+		return style.Foreground(pr.Ctx.Theme.SuccessText).Render(constants.WorktreeIcon)
+	}
+	return style.Foreground(pr.Ctx.Theme.FaintText).Render(constants.NoWorktreeIcon)
 }
 
 func (pr *PullRequest) RenderLines(isSelected bool) string {
@@ -398,6 +407,7 @@ func (pr *PullRequest) ToTableRow(isSelected bool) table.Row {
 			pr.RenderLines(isSelected),
 			pr.renderUpdateAt(),
 			pr.renderCreatedAt(),
+			pr.renderWorktreeStatus(),
 		}
 	}
 
@@ -415,5 +425,6 @@ func (pr *PullRequest) ToTableRow(isSelected bool) table.Row {
 		pr.RenderLines(isSelected),
 		pr.renderUpdateAt(),
 		pr.renderCreatedAt(),
+		pr.renderWorktreeStatus(),
 	}
 }

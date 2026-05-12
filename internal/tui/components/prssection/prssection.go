@@ -330,6 +330,10 @@ func GetSectionColumns(
 				Width:  createdAtLayout.Width,
 				Hidden: createdAtLayout.Hidden,
 			},
+			{
+				Title: constants.WorktreeIcon,
+				Width: utils.IntPtr(3),
+			},
 		}
 	}
 
@@ -399,6 +403,10 @@ func GetSectionColumns(
 			Title:  "󱡢",
 			Width:  createdAtLayout.Width,
 			Hidden: createdAtLayout.Hidden,
+		},
+		{
+			Title: constants.WorktreeIcon,
+			Width: utils.IntPtr(3),
 		},
 	}
 }
