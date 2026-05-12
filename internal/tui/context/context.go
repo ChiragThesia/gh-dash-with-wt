@@ -73,6 +73,8 @@ func (ctx *ProgramContext) GetViewSectionsConfig() []config.SectionConfig {
 		for _, cfg := range ctx.Config.IssuesSections {
 			configs = append(configs, cfg.ToSectionConfig())
 		}
+	case config.WorktreeView:
+		configs = append(configs, config.SectionConfig{Title: "Sessions"})
 	}
 
 	return append([]config.SectionConfig{{Title: ""}}, configs...)

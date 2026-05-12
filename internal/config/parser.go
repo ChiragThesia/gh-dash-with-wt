@@ -69,6 +69,8 @@ func (a *ViewType) UnmarshalJSON(b []byte) error {
 		*a = IssuesView
 	case "repo":
 		*a = RepoView
+	case "worktrees":
+		*a = WorktreeView
 	}
 
 	return nil
@@ -79,6 +81,7 @@ const (
 	PRsView           ViewType = "prs"
 	IssuesView        ViewType = "issues"
 	RepoView          ViewType = "repo"
+	WorktreeView      ViewType = "worktrees"
 )
 
 type SectionConfig struct {

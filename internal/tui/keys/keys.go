@@ -48,6 +48,7 @@ type KeyMap struct {
 	CopyNumber            key.Binding
 	Help                  key.Binding
 	Quit                  key.Binding
+	NewWorktree           key.Binding
 }
 
 func CreateKeyMapForView(viewType config.ViewType) help.KeyMap {
@@ -74,6 +75,8 @@ func (k KeyMap) FullHelp() [][]key.Binding {
 	case config.RepoView:
 		additionalKeys = BranchFullHelp()
 		customKeys = append(customKeys, CustomBranchBindings...)
+	case config.WorktreeView:
+		additionalKeys = WorktreeFullHelp()
 	case config.NotificationsView:
 		additionalKeys = NotificationFullHelp()
 		customKeys = append(customKeys, CustomNotificationBindings...)
@@ -129,6 +132,7 @@ func (k KeyMap) AppKeys() []key.Binding {
 		k.CopyNumber,
 		k.CopyUrl,
 		k.Search,
+		k.NewWorktree,
 	}
 }
 
@@ -208,6 +212,10 @@ var Keys = &KeyMap{
 	Quit: key.NewBinding(
 		key.WithKeys("q", "ctrl+c"),
 		key.WithHelp("q", "quit"),
+	),
+	NewWorktree: key.NewBinding(
+		key.WithKeys("n"),
+		key.WithHelp("n", "new worktree"),
 	),
 }
 

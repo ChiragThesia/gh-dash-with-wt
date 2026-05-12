@@ -36,12 +36,9 @@ func appleScriptEsc(s string) string {
 }
 
 func buildClaudeCmd(cfg PaneConfig) string {
-	primary := cfg.SessionDir
-	if len(cfg.RepoPaths) > 0 {
-		primary = cfg.RepoPaths[0]
-	}
+	primary := cfg.SessionDir // always land at session root
 	parts := []string{"claude"}
-	for _, p := range cfg.RepoPaths[1:] {
+	for _, p := range cfg.RepoPaths {
 		parts = append(parts, "--add-dir "+shellQuote(p))
 	}
 	return fmt.Sprintf("cd %s && %s", shellQuote(primary), strings.Join(parts, " "))

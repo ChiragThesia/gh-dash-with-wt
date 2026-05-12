@@ -34,6 +34,7 @@ import (
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/prssection"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/prview"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/reposection"
+	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/worktreesection"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/section"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/sidebar"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/tabs"
@@ -58,6 +59,7 @@ type Model struct {
 	prs              []section.Section
 	issues           []section.Section
 	notifications    []section.Section
+	worktrees        []section.Section
 	tabs             tabs.Model
 	ctx              *context.ProgramContext
 	taskSpinner      spinner.Model
@@ -314,6 +316,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 
+		case key.Matches(msg, m.keys.NewWorktree):
+			// Switch to worktrees view and open creation prompt
+			m.ctx.View = config.WorktreeView
+			m.syncMainContentDimensions()
+			m.setCurrSectionId(0)
+			if len(m.worktrees) == 0 {
+				newSections, fetchCmd := m.fetchAllViewSections()
+				m.setCurrentViewSections(newSections)
+				cmds = append(cmds, fetchCmd)
+			} else {
+				m.setCurrentViewSections(m.worktrees)
+			}
+			// Trigger the new worktree prompt
+			wt := m.getCurrSection()
+			if wt != nil {
+				wt.SetPromptConfirmationAction("new")
+				cmd = wt.SetIsPromptConfirmationShown(true)
+				cmds = append(cmds, cmd)
+			}
+			return m, tea.Batch(cmds...)
+
 		case key.Matches(msg, m.keys.Help):
 			m.footer.ShowAll = !m.footer.ShowAll
 			m.syncMainContentDimensions()
@@ -460,6 +483,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case key.Matches(msg, keys.PRKeys.Worktree):
 				cmd = m.updateSection(m.currSectionId, prssection.SectionType, msg)
 				return m, cmd
+
+			case key.Matches(msg, keys.PRKeys.WorktreeDelete):
+				cmd = m.updateSection(m.currSectionId, prssection.SectionType, msg)
+				return m, cmd
 			}
 		case m.ctx.View == config.IssuesView:
 			switch {
@@ -498,6 +525,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 
 			case key.Matches(msg, keys.IssueKeys.ViewPRs):
+				cmds = append(cmds, m.switchSelectedView())
+			}
+		case m.ctx.View == config.WorktreeView:
+			switch {
+			case key.Matches(msg, keys.WorktreeKeys.Open),
+				key.Matches(msg, keys.WorktreeKeys.Delete),
+				key.Matches(msg, keys.WorktreeKeys.New):
+				cmd = m.updateSection(0, worktreesection.SectionType, msg)
+				return m, cmd
+			case key.Matches(msg, keys.PRKeys.ViewIssues):
 				cmds = append(cmds, m.switchSelectedView())
 			}
 		case m.ctx.View == config.NotificationsView:
@@ -903,7 +940,7 @@ func (m Model) View() tea.View {
 	}
 
 	s := strings.Builder{}
-	if m.ctx.View != config.RepoView {
+	if m.ctx.View != config.RepoView && m.ctx.View != config.WorktreeView {
 		s.WriteString(m.tabs.View())
 	}
 	s.WriteString("\n")
@@ -1064,6 +1101,10 @@ func (m *Model) updateSection(id int, sType string, msg tea.Msg) (cmd tea.Cmd) {
 	case issuessection.SectionType:
 		updatedSection, cmd = m.issues[id].Update(msg)
 		m.issues[id] = updatedSection
+	case worktreesection.SectionType:
+		if len(m.worktrees) > 0 {
+			m.worktrees[0], cmd = m.worktrees[0].Update(msg)
+		}
 	}
 
 	currSection := m.getCurrSection()
@@ -1215,6 +1256,9 @@ func (m *Model) syncSidebar() tea.Cmd {
 	}
 
 	switch row := currRowData.(type) {
+	case *worktreesection.RowData:
+		m.sidebar.SetContent(renderWorktreeSidebar(row, m.ctx, width))
+		return nil
 	case branch.BranchData:
 		cmd = m.branchSidebar.SetRow(&row)
 		m.sidebar.SetContent(m.branchSidebar.View())
@@ -1470,6 +1514,11 @@ func (m *Model) fetchAllViewSections() ([]section.Section, tea.Cmd) {
 		s, prcmds := prssection.FetchAllSections(m.ctx, m.prs)
 		cmds = append(cmds, prcmds)
 		return s, tea.Batch(cmds...)
+	case config.WorktreeView:
+		s, wtCmd := worktreesection.FetchAllSections(m.ctx)
+		cmds = append(cmds, wtCmd)
+		m.worktrees = s
+		return s, tea.Batch(cmds...)
 	default:
 		s, issuecmds := issuessection.FetchAllSections(m.ctx)
 		cmds = append(cmds, issuecmds)
@@ -1491,6 +1540,11 @@ func (m *Model) getCurrentViewSections() []section.Section {
 		return m.notifications
 	case config.PRsView:
 		return m.prs
+	case config.WorktreeView:
+		if len(m.worktrees) == 0 {
+			return []section.Section{}
+		}
+		return m.worktrees
 	default:
 		return m.issues
 	}
@@ -1504,6 +1558,8 @@ func (m *Model) getCurrentViewDefaultSection() int {
 		return 1 // First notification section after search section
 	case config.PRsView:
 		return 1
+	case config.WorktreeView:
+		return 0
 	default:
 		return 1
 	}
@@ -1511,6 +1567,12 @@ func (m *Model) getCurrentViewDefaultSection() int {
 
 func (m *Model) setCurrentViewSections(newSections []section.Section) {
 	if newSections == nil {
+		return
+	}
+
+	if m.ctx.View == config.WorktreeView {
+		m.worktrees = newSections
+		m.tabs.SetSections(newSections)
 		return
 	}
 
@@ -1593,7 +1655,7 @@ func (m *Model) switchSelectedView() tea.Cmd {
 		m.notificationView.ClearSubject()
 	}
 
-	// View cycle: Notifications → PRs → Issues (→ Repo if enabled) → Notifications
+	// View cycle: Notifications → PRs → Issues → Worktrees (→ Repo if enabled) → Notifications
 	if repoFF {
 		switch m.ctx.View {
 		case config.NotificationsView:
@@ -1601,6 +1663,8 @@ func (m *Model) switchSelectedView() tea.Cmd {
 		case config.PRsView:
 			m.ctx.View = config.IssuesView
 		case config.IssuesView:
+			m.ctx.View = config.WorktreeView
+		case config.WorktreeView:
 			m.ctx.View = config.RepoView
 		case config.RepoView:
 			m.ctx.View = config.NotificationsView
@@ -1611,6 +1675,10 @@ func (m *Model) switchSelectedView() tea.Cmd {
 			m.ctx.View = config.PRsView
 		case config.PRsView:
 			m.ctx.View = config.IssuesView
+		case config.IssuesView:
+			m.ctx.View = config.WorktreeView
+		case config.WorktreeView:
+			m.ctx.View = config.NotificationsView
 		default:
 			m.ctx.View = config.NotificationsView
 		}
@@ -1871,4 +1939,39 @@ func (m *Model) executeNotificationAction(action string) tea.Cmd {
 	}
 
 	return nil
+}
+
+func renderWorktreeSidebar(row *worktreesection.RowData, ctx *context.ProgramContext, width int) string {
+	sess := row.Entry.Session
+	s := strings.Builder{}
+	pad := "  "
+
+	header := lipgloss.NewStyle().Bold(true).Foreground(ctx.Theme.PrimaryText)
+	faint := lipgloss.NewStyle().Foreground(ctx.Theme.FaintText)
+	success := lipgloss.NewStyle().Foreground(ctx.Theme.SuccessText)
+
+	s.WriteString("\n")
+	s.WriteString(pad + header.Render(sess.Name) + "\n\n")
+
+	s.WriteString(pad + faint.Render("Branch  ") + sess.Branch + "\n")
+	s.WriteString(pad + faint.Render("Created ") + sess.CreatedAt.Format("2006-01-02 15:04") + "\n")
+
+	if sess.PR && sess.PRNumber != nil {
+		prStr := fmt.Sprintf("#%d", *sess.PRNumber)
+		if sess.PRTitle != nil {
+			prStr += " " + *sess.PRTitle
+		}
+		s.WriteString(pad + faint.Render("PR      ") + success.Render(prStr) + "\n")
+	}
+
+	s.WriteString("\n")
+	s.WriteString(pad + header.Render("Repos") + "\n")
+	for _, r := range sess.Repos {
+		s.WriteString(pad + "  " + success.Render("⌂ ") + r.Name + faint.Render(" → "+r.Worktree) + "\n")
+	}
+
+	s.WriteString("\n")
+	s.WriteString(pad + faint.Render("z open · Z delete") + "\n")
+
+	return lipgloss.NewStyle().Width(width).Render(s.String())
 }

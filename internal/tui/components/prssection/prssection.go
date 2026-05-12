@@ -167,6 +167,9 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 
 		case key.Matches(msg, keys.PRKeys.Worktree):
 			cmd = m.worktreeToggleCmd()
+
+		case key.Matches(msg, keys.PRKeys.WorktreeDelete):
+			cmd = m.worktreeDeleteCurrentCmd()
 		}
 
 	case tasks.UpdatePRMsg:
@@ -725,7 +728,14 @@ func (m *Model) worktreeToggleCmd() tea.Cmd {
 
 func (m *Model) openWorktreeCmd(entry worktree.SessionEntry) tea.Cmd {
 	wtCfg := m.Ctx.Config.Worktrees
-	return func() tea.Msg {
+	taskId := fmt.Sprintf("worktree_open_%s", entry.Session.Name)
+	startCmd := m.Ctx.StartTask(context.Task{
+		Id:           taskId,
+		StartText:    fmt.Sprintf("Opening worktree for %s...", entry.Session.Name),
+		FinishedText: fmt.Sprintf("Opened worktree for %s", entry.Session.Name),
+		State:        context.TaskStart,
+	})
+	return tea.Batch(startCmd, func() tea.Msg {
 		repoPaths := make([]string, len(entry.Session.Repos))
 		for i, r := range entry.Session.Repos {
 			repoPaths[i] = r.Worktree
@@ -737,22 +747,26 @@ func (m *Model) openWorktreeCmd(entry worktree.SessionEntry) tea.Cmd {
 			IDE:         wtCfg.IDE,
 			IdeCmd:      wtCfg.IdeCmd,
 		}
-		if !worktree.IsITerm2() {
-			return constants.ErrMsg{Err: fmt.Errorf("not running in iTerm2 (TERM_PROGRAM=%s)", os.Getenv("TERM_PROGRAM"))}
-		}
 		if err := worktree.OpenInITerm2(cfg); err != nil {
-			return constants.ErrMsg{Err: err}
+			return constants.TaskFinishedMsg{SectionId: m.Id, SectionType: SectionType, TaskId: taskId, Err: err}
 		}
-		return nil
-	}
+		return constants.TaskFinishedMsg{SectionId: m.Id, SectionType: SectionType, TaskId: taskId}
+	})
 }
 
 func (m *Model) createWorktreeCmd(pr *data.PullRequestData) tea.Cmd {
 	wtCfg := m.Ctx.Config.Worktrees
 	store := m.resolveStore()
 	repoPaths := m.Ctx.Config.RepoPaths
+	taskId := fmt.Sprintf("worktree_create_%d", pr.Number)
+	startCmd := m.Ctx.StartTask(context.Task{
+		Id:           taskId,
+		StartText:    fmt.Sprintf("Creating worktree for #%d %s...", pr.Number, pr.HeadRefName),
+		FinishedText: fmt.Sprintf("Worktree created for #%d %s", pr.Number, pr.HeadRefName),
+		State:        context.TaskStart,
+	})
 
-	return func() tea.Msg {
+	return tea.Batch(startCmd, func() tea.Msg {
 		repoName := pr.Repository.NameWithOwner
 		repoPath, ok := common.GetRepoLocalPath(repoName, repoPaths)
 		if !ok {
@@ -760,25 +774,29 @@ func (m *Model) createWorktreeCmd(pr *data.PullRequestData) tea.Cmd {
 				"no local path for %s — add it under repoPaths in config", repoName,
 			)}
 		}
+		repoPath = worktree.ExpandTilde(repoPath)
 
 		branchSlug := strings.NewReplacer("/", "-", " ", "-").Replace(pr.HeadRefName)
 		sessionDir := filepath.Join(store, branchSlug)
 		worktreePath := filepath.Join(sessionDir, filepath.Base(repoPath))
 
-		// Fetch the PR ref so the branch exists locally
-		if err := git.FetchPRRef(repoPath, pr.Number, pr.HeadRefName); err != nil {
-			_ = git.FetchBranch(repoPath, pr.HeadRefName)
+		fetchErr := git.FetchPRRef(repoPath, pr.Number)
+		if fetchErr != nil {
+			if fallbackErr := git.FetchBranch(repoPath, pr.HeadRefName); fallbackErr != nil {
+				return constants.TaskFinishedMsg{SectionId: m.Id, SectionType: SectionType, TaskId: taskId,
+					Err: fmt.Errorf("fetch failed: %w / %w", fetchErr, fallbackErr)}
+			}
 		}
 
 		var addErr error
 		if git.BranchExists(repoPath, pr.HeadRefName) {
 			addErr = git.AddExistingWorktree(repoPath, worktreePath, pr.HeadRefName)
 		} else {
-			base := git.GetDefaultBranch(repoPath)
-			addErr = git.AddWorktree(repoPath, worktreePath, pr.HeadRefName, "origin/"+base)
+			addErr = git.AddWorktree(repoPath, worktreePath, pr.HeadRefName)
 		}
 		if addErr != nil {
-			return constants.ErrMsg{Err: fmt.Errorf("git worktree add: %w", addErr)}
+			return constants.TaskFinishedMsg{SectionId: m.Id, SectionType: SectionType, TaskId: taskId,
+				Err: fmt.Errorf("git worktree add: %w", addErr)}
 		}
 
 		prNum := pr.Number
@@ -795,7 +813,6 @@ func (m *Model) createWorktreeCmd(pr *data.PullRequestData) tea.Cmd {
 			},
 		}
 
-		// Also create worktrees in additional repos from Worktrees.Repos if branch exists
 		repoPaths2 := []string{worktreePath}
 		for alias, rp := range wtCfg.Repos {
 			expanded := worktree.ExpandTilde(rp)
@@ -814,32 +831,66 @@ func (m *Model) createWorktreeCmd(pr *data.PullRequestData) tea.Cmd {
 		}
 
 		if err := worktree.WriteSession(sessionDir, sess); err != nil {
-			return constants.ErrMsg{Err: fmt.Errorf("write session: %w", err)}
+			return constants.TaskFinishedMsg{SectionId: m.Id, SectionType: SectionType, TaskId: taskId,
+				Err: fmt.Errorf("write session: %w", err)}
 		}
 
-		if worktree.IsITerm2() {
-			paneCfg := worktree.PaneConfig{
-				SessionDir:  sessionDir,
-				RepoPaths:   repoPaths2,
-				SessionName: pr.HeadRefName,
-				IDE:         wtCfg.IDE,
-				IdeCmd:      wtCfg.IdeCmd,
-			}
-			worktree.OpenInITerm2(paneCfg) //nolint:errcheck
+		paneCfg := worktree.PaneConfig{
+			SessionDir:  sessionDir,
+			RepoPaths:   repoPaths2,
+			SessionName: pr.HeadRefName,
+			IDE:         wtCfg.IDE,
+			IdeCmd:      wtCfg.IdeCmd,
 		}
+		worktree.OpenInITerm2(paneCfg) //nolint:errcheck
 
-		return sessionsLoadedMsg{Sessions: worktree.ListSessions(store)}
+		worktree.ListSessions(store) // reload sessions via separate msg
+		return constants.TaskFinishedMsg{
+			SectionId:   m.Id,
+			SectionType: SectionType,
+			TaskId:      taskId,
+			Msg:         sessionsLoadedMsg{Sessions: worktree.ListSessions(store)},
+		}
+	})
+}
+
+func (m *Model) worktreeDeleteCurrentCmd() tea.Cmd {
+	row := m.GetCurrRow()
+	if row == nil {
+		return nil
 	}
+	prData, ok := row.(*prrow.Data)
+	if !ok || prData.Primary == nil {
+		return nil
+	}
+	pr := prData.Primary
+	s := worktree.FindByBranch(m.Sessions, pr.HeadRefName, pr.Number)
+	if s == nil {
+		return nil
+	}
+	return m.deleteWorktreeCmd(*s)
 }
 
 func (m *Model) deleteWorktreeCmd(entry worktree.SessionEntry) tea.Cmd {
 	store := m.resolveStore()
-	return func() tea.Msg {
+	taskId := fmt.Sprintf("worktree_delete_%s", entry.Session.Name)
+	startCmd := m.Ctx.StartTask(context.Task{
+		Id:           taskId,
+		StartText:    fmt.Sprintf("Deleting worktree for %s...", entry.Session.Name),
+		FinishedText: fmt.Sprintf("Worktree deleted for %s", entry.Session.Name),
+		State:        context.TaskStart,
+	})
+	return tea.Batch(startCmd, func() tea.Msg {
 		for _, repo := range entry.Session.Repos {
 			git.RemoveWorktree(repo.Root, repo.Worktree) //nolint:errcheck
 			git.PruneWorktrees(repo.Root)
 		}
 		os.RemoveAll(entry.Dir) //nolint:errcheck
-		return sessionsLoadedMsg{Sessions: worktree.ListSessions(store)}
-	}
+		return constants.TaskFinishedMsg{
+			SectionId:   m.Id,
+			SectionType: SectionType,
+			TaskId:      taskId,
+			Msg:         sessionsLoadedMsg{Sessions: worktree.ListSessions(store)},
+		}
+	})
 }

@@ -238,24 +238,30 @@ func FetchBranch(dir, branch string) error {
 	return err
 }
 
-// FetchPRRef fetches a GitHub PR ref into a local branch name.
-// Equivalent to: git fetch origin pull/<N>/head:<branchName>
-func FetchPRRef(dir string, prNumber int, branchName string) error {
-	ref := fmt.Sprintf("pull/%d/head:%s", prNumber, branchName)
+// FetchPRRef fetches a GitHub PR ref into FETCH_HEAD only (no local branch created).
+func FetchPRRef(dir string, prNumber int) error {
+	ref := fmt.Sprintf("pull/%d/head", prNumber)
 	_, err := runGitCmd(dir, "fetch", "origin", ref)
 	return err
 }
 
-// AddWorktree creates a new branch from base and adds a worktree at path.
-func AddWorktree(repoDir, worktreePath, branch, base string) error {
-	_, err := runGitCmd(repoDir, "worktree", "add", "-b", branch, worktreePath, base)
-	return err
+// AddWorktree creates a new branch from FETCH_HEAD and adds a worktree at path.
+func AddWorktree(repoDir, worktreePath, branch string) error {
+	out, err := runGitCmd(repoDir, "worktree", "add", "-b", branch, worktreePath, "FETCH_HEAD")
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	return nil
 }
 
 // AddExistingWorktree adds a worktree for an existing local branch.
+// --force allows checkout even if branch is already checked out in the main worktree.
 func AddExistingWorktree(repoDir, worktreePath, branch string) error {
-	_, err := runGitCmd(repoDir, "worktree", "add", worktreePath, branch)
-	return err
+	out, err := runGitCmd(repoDir, "worktree", "add", "--force", worktreePath, branch)
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	return nil
 }
 
 // RemoveWorktree force-removes a worktree.
