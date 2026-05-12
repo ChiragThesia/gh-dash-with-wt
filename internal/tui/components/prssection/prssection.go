@@ -2,7 +2,10 @@ package prssection
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -11,6 +14,8 @@ import (
 
 	"github.com/dlvhdr/gh-dash/v4/internal/config"
 	"github.com/dlvhdr/gh-dash/v4/internal/data"
+	"github.com/dlvhdr/gh-dash/v4/internal/git"
+	"github.com/dlvhdr/gh-dash/v4/internal/tui/common"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/prrow"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/section"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/table"
@@ -19,13 +24,19 @@ import (
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/context"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/keys"
 	"github.com/dlvhdr/gh-dash/v4/internal/utils"
+	"github.com/dlvhdr/gh-dash/v4/internal/worktree"
 )
 
 const SectionType = "pr"
 
+type sessionsLoadedMsg struct {
+	Sessions []worktree.SessionEntry
+}
+
 type Model struct {
 	section.BaseModel
-	Prs []prrow.Data
+	Prs      []prrow.Data
+	Sessions []worktree.SessionEntry
 }
 
 func NewModel(
@@ -193,11 +204,19 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 			m.Prs[i] = currPr
 			m.SetIsLoading(false)
 			m.Table.SetRows(m.BuildRows())
+			// Auto-cleanup worktree when PR merges or closes via UI action
+			isNowTerminal := (msg.IsMerged != nil && *msg.IsMerged) || (msg.IsClosed != nil && *msg.IsClosed)
+			if isNowTerminal {
+				if s := worktree.FindByBranch(m.Sessions, currPr.Primary.HeadRefName, currPr.Primary.Number); s != nil {
+					cmd = tea.Batch(cmd, m.deleteWorktreeCmd(*s), m.loadSessionsCmd())
+				}
+			}
 			break
 		}
 
 	case SectionPullRequestsFetchedMsg:
 		if m.LastFetchTaskId == msg.TaskId {
+			prevPrs := m.Prs
 			if m.PageInfo != nil {
 				m.Prs = append(m.Prs, msg.Prs...)
 			} else {
@@ -209,7 +228,34 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 			m.Table.SetRows(m.BuildRows())
 			m.Table.UpdateLastUpdated(time.Now())
 			m.UpdateTotalItemsCount(m.TotalCount)
+			// Auto-cleanup: delete sessions for PRs that transitioned to merged/closed
+			if prevPrs != nil {
+				for _, newPr := range msg.Prs {
+					if newPr.Primary == nil {
+						continue
+					}
+					isTerminal := newPr.Primary.State == "MERGED" || newPr.Primary.State == "CLOSED"
+					if !isTerminal {
+						continue
+					}
+					for _, old := range prevPrs {
+						if old.Primary == nil || old.Primary.Number != newPr.Primary.Number {
+							continue
+						}
+						if old.Primary.State == "OPEN" {
+							if s := worktree.FindByBranch(m.Sessions, newPr.Primary.HeadRefName, newPr.Primary.Number); s != nil {
+								cmd = tea.Batch(cmd, m.deleteWorktreeCmd(*s))
+							}
+						}
+					}
+				}
+			}
+			cmd = tea.Batch(cmd, m.loadSessionsCmd())
 		}
+
+	case sessionsLoadedMsg:
+		m.Sessions = msg.Sessions
+		m.Table.SetRows(m.BuildRows())
 	}
 
 	search, searchCmd := m.SearchBar.Update(msg)
@@ -415,10 +461,16 @@ func (m Model) BuildRows() []table.Row {
 	var rows []table.Row
 	currItem := m.Table.GetCurrItem()
 	for i, currPr := range m.Prs {
+		hasWorktree := false
+		if currPr.Primary != nil {
+			hasWorktree = worktree.FindByBranch(m.Sessions, currPr.Primary.HeadRefName, currPr.Primary.Number) != nil
+		}
 		prModel := prrow.PullRequest{
-			Ctx:     m.Ctx,
-			Data:    &currPr,
-			Columns: m.Table.Columns, ShowAuthorIcon: m.ShowAuthorIcon,
+			Ctx:            m.Ctx,
+			Data:           &currPr,
+			Columns:        m.Table.Columns,
+			ShowAuthorIcon: m.ShowAuthorIcon,
+			HasWorktree:    hasWorktree,
 		}
 		rows = append(
 			rows,
@@ -517,6 +569,7 @@ func (m *Model) FetchNextPageSectionRows() []tea.Cmd {
 		}
 	}
 	cmds = append(cmds, fetchCmd)
+	cmds = append(cmds, m.loadSessionsCmd())
 
 	m.IsLoading = true
 	if isFirstFetch {
@@ -628,4 +681,162 @@ func (m Model) GetPagerContent() string {
 	}
 	pager := m.Ctx.Styles.ListViewPort.PagerStyle.Render(pagerContent)
 	return pager
+}
+
+// resolveStore returns the worktree store path from config, falling back to
+// ~/.wt/config.json, then ~/.wt.
+func (m *Model) resolveStore() string {
+	if m.Ctx.Config.Worktrees.Store != "" {
+		return worktree.ExpandTilde(m.Ctx.Config.Worktrees.Store)
+	}
+	if cfg, err := worktree.LoadWtConfig(); err == nil && cfg.Store != "" {
+		return cfg.Store
+	}
+	return worktree.DefaultStore()
+}
+
+func (m *Model) loadSessionsCmd() tea.Cmd {
+	store := m.resolveStore()
+	return func() tea.Msg {
+		return sessionsLoadedMsg{Sessions: worktree.ListSessions(store)}
+	}
+}
+
+// worktreeToggleCmd creates a worktree for the current PR if none exists,
+// or opens the existing one in iTerm2.
+func (m *Model) worktreeToggleCmd() tea.Cmd {
+	row := m.GetCurrRow()
+	if row == nil {
+		return nil
+	}
+	prData, ok := row.(*prrow.Data)
+	if !ok || prData.Primary == nil {
+		return nil
+	}
+	pr := prData.Primary
+	if s := worktree.FindByBranch(m.Sessions, pr.HeadRefName, pr.Number); s != nil {
+		return m.openWorktreeCmd(*s)
+	}
+	return m.createWorktreeCmd(pr)
+}
+
+func (m *Model) openWorktreeCmd(entry worktree.SessionEntry) tea.Cmd {
+	wtCfg := m.Ctx.Config.Worktrees
+	return func() tea.Msg {
+		repoPaths := make([]string, len(entry.Session.Repos))
+		for i, r := range entry.Session.Repos {
+			repoPaths[i] = r.Worktree
+		}
+		cfg := worktree.PaneConfig{
+			SessionDir:  entry.Dir,
+			RepoPaths:   repoPaths,
+			SessionName: entry.Session.Name,
+			IDE:         wtCfg.IDE,
+			IdeCmd:      wtCfg.IdeCmd,
+		}
+		if !worktree.IsITerm2() {
+			return constants.ErrMsg{Err: fmt.Errorf("not running in iTerm2 (TERM_PROGRAM=%s)", os.Getenv("TERM_PROGRAM"))}
+		}
+		if err := worktree.OpenInITerm2(cfg); err != nil {
+			return constants.ErrMsg{Err: err}
+		}
+		return nil
+	}
+}
+
+func (m *Model) createWorktreeCmd(pr *data.PullRequestData) tea.Cmd {
+	wtCfg := m.Ctx.Config.Worktrees
+	store := m.resolveStore()
+	repoPaths := m.Ctx.Config.RepoPaths
+
+	return func() tea.Msg {
+		repoName := pr.Repository.NameWithOwner
+		repoPath, ok := common.GetRepoLocalPath(repoName, repoPaths)
+		if !ok {
+			return constants.ErrMsg{Err: fmt.Errorf(
+				"no local path for %s — add it under repoPaths in config", repoName,
+			)}
+		}
+
+		branchSlug := strings.NewReplacer("/", "-", " ", "-").Replace(pr.HeadRefName)
+		sessionDir := filepath.Join(store, branchSlug)
+		worktreePath := filepath.Join(sessionDir, filepath.Base(repoPath))
+
+		// Fetch the PR ref so the branch exists locally
+		if err := git.FetchPRRef(repoPath, pr.Number, pr.HeadRefName); err != nil {
+			_ = git.FetchBranch(repoPath, pr.HeadRefName)
+		}
+
+		var addErr error
+		if git.BranchExists(repoPath, pr.HeadRefName) {
+			addErr = git.AddExistingWorktree(repoPath, worktreePath, pr.HeadRefName)
+		} else {
+			base := git.GetDefaultBranch(repoPath)
+			addErr = git.AddWorktree(repoPath, worktreePath, pr.HeadRefName, "origin/"+base)
+		}
+		if addErr != nil {
+			return constants.ErrMsg{Err: fmt.Errorf("git worktree add: %w", addErr)}
+		}
+
+		prNum := pr.Number
+		prTitle := pr.Title
+		sess := &worktree.Session{
+			Name:      pr.HeadRefName,
+			Branch:    pr.HeadRefName,
+			CreatedAt: time.Now(),
+			PR:        true,
+			PRNumber:  &prNum,
+			PRTitle:   &prTitle,
+			Repos: []worktree.SessionRepo{
+				{Name: filepath.Base(repoPath), Root: repoPath, Worktree: worktreePath},
+			},
+		}
+
+		// Also create worktrees in additional repos from Worktrees.Repos if branch exists
+		repoPaths2 := []string{worktreePath}
+		for alias, rp := range wtCfg.Repos {
+			expanded := worktree.ExpandTilde(rp)
+			if expanded == repoPath {
+				continue
+			}
+			aliasWt := filepath.Join(sessionDir, alias)
+			if git.BranchExists(expanded, pr.HeadRefName) {
+				if err := git.AddExistingWorktree(expanded, aliasWt, pr.HeadRefName); err == nil {
+					sess.Repos = append(sess.Repos, worktree.SessionRepo{
+						Name: alias, Root: expanded, Worktree: aliasWt,
+					})
+					repoPaths2 = append(repoPaths2, aliasWt)
+				}
+			}
+		}
+
+		if err := worktree.WriteSession(sessionDir, sess); err != nil {
+			return constants.ErrMsg{Err: fmt.Errorf("write session: %w", err)}
+		}
+
+		if worktree.IsITerm2() {
+			paneCfg := worktree.PaneConfig{
+				SessionDir:  sessionDir,
+				RepoPaths:   repoPaths2,
+				SessionName: pr.HeadRefName,
+				IDE:         wtCfg.IDE,
+				IdeCmd:      wtCfg.IdeCmd,
+			}
+			worktree.OpenInITerm2(paneCfg) //nolint:errcheck
+		}
+
+		return sessionsLoadedMsg{Sessions: worktree.ListSessions(store)}
+	}
+}
+
+func (m *Model) deleteWorktreeCmd(entry worktree.SessionEntry) tea.Cmd {
+	store := m.resolveStore()
+	return func() tea.Msg {
+		for _, repo := range entry.Session.Repos {
+			git.RemoveWorktree(repo.Root, repo.Worktree) //nolint:errcheck
+			git.PruneWorktrees(repo.Root)
+		}
+		os.RemoveAll(entry.Dir) //nolint:errcheck
+		return sessionsLoadedMsg{Sessions: worktree.ListSessions(store)}
+	}
 }
