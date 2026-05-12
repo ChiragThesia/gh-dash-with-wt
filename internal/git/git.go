@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -199,4 +200,80 @@ func GetRepoShortName(url string) string {
 	r, _ := strings.CutPrefix(url, "https://github.com/")
 	r, _ = strings.CutSuffix(r, ".git")
 	return r
+}
+
+// runGitCmd runs a git command in dir and returns combined output + error.
+// Used for worktree operations not covered by the gitm library.
+func runGitCmd(dir string, args ...string) (string, error) {
+	cmdArgs := append([]string{"-C", dir}, args...)
+	out, err := exec.Command("git", cmdArgs...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// GetDefaultBranch returns the default branch for the repo at dir by reading
+// origin/HEAD, falling back to main → master → develop.
+func GetDefaultBranch(dir string) string {
+	out, err := runGitCmd(dir, "symbolic-ref", "refs/remotes/origin/HEAD")
+	if err == nil && out != "" {
+		parts := strings.Split(out, "/")
+		return parts[len(parts)-1]
+	}
+	for _, b := range []string{"main", "master", "develop"} {
+		if _, err := runGitCmd(dir, "rev-parse", "--verify", "refs/heads/"+b); err == nil {
+			return b
+		}
+	}
+	return "main"
+}
+
+// BranchExists reports whether a local branch exists in the repo at dir.
+func BranchExists(dir, branch string) bool {
+	_, err := runGitCmd(dir, "rev-parse", "--verify", "refs/heads/"+branch)
+	return err == nil
+}
+
+// FetchBranch fetches a single branch from origin.
+func FetchBranch(dir, branch string) error {
+	_, err := runGitCmd(dir, "fetch", "origin", branch, "--quiet")
+	return err
+}
+
+// FetchPRRef fetches a GitHub PR ref into a local branch name.
+// Equivalent to: git fetch origin pull/<N>/head:<branchName>
+func FetchPRRef(dir string, prNumber int, branchName string) error {
+	ref := fmt.Sprintf("pull/%d/head:%s", prNumber, branchName)
+	_, err := runGitCmd(dir, "fetch", "origin", ref)
+	return err
+}
+
+// AddWorktree creates a new branch from base and adds a worktree at path.
+func AddWorktree(repoDir, worktreePath, branch, base string) error {
+	_, err := runGitCmd(repoDir, "worktree", "add", "-b", branch, worktreePath, base)
+	return err
+}
+
+// AddExistingWorktree adds a worktree for an existing local branch.
+func AddExistingWorktree(repoDir, worktreePath, branch string) error {
+	_, err := runGitCmd(repoDir, "worktree", "add", worktreePath, branch)
+	return err
+}
+
+// RemoveWorktree force-removes a worktree.
+func RemoveWorktree(repoDir, worktreePath string) error {
+	_, err := runGitCmd(repoDir, "worktree", "remove", "--force", worktreePath)
+	return err
+}
+
+// PruneWorktrees removes stale worktree admin files from the repo.
+func PruneWorktrees(repoDir string) {
+	runGitCmd(repoDir, "worktree", "prune") //nolint:errcheck
+}
+
+// WorktreeDirtyCount returns the number of modified/untracked lines in the worktree.
+func WorktreeDirtyCount(worktreeDir string) int {
+	out, err := runGitCmd(worktreeDir, "status", "--porcelain")
+	if err != nil || strings.TrimSpace(out) == "" {
+		return 0
+	}
+	return len(strings.Split(strings.TrimSpace(out), "\n"))
 }
