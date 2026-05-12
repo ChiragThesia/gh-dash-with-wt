@@ -29,6 +29,7 @@ type PRKeyMap struct {
 	ApproveWorkflows     key.Binding
 	ToggleSmartFiltering key.Binding
 	ViewIssues           key.Binding
+	Worktree             key.Binding
 }
 
 var PRKeys = PRKeyMap{
@@ -108,6 +109,10 @@ var PRKeys = PRKeyMap{
 		key.WithKeys("s"),
 		key.WithHelp("s", "switch to issues"),
 	),
+	Worktree: key.NewBinding(
+		key.WithKeys("ctrl+w"),
+		key.WithHelp("ctrl+w", "worktree (create/open)"),
+	),
 }
 
 func PRFullHelp() []key.Binding {
@@ -130,6 +135,7 @@ func PRFullHelp() []key.Binding {
 		PRKeys.ApproveWorkflows,
 		PRKeys.ToggleSmartFiltering,
 		PRKeys.ViewIssues,
+		PRKeys.Worktree,
 	}
 }
 
@@ -194,6 +200,8 @@ func rebindPRKeys(keys []config.Keybinding) error {
 			key = &PRKeys.ApproveWorkflows
 		case "viewIssues":
 			key = &PRKeys.ViewIssues
+		case "worktree":
+			key = &PRKeys.Worktree
 		case "summaryViewMore":
 			key = &PRKeys.SummaryViewMore
 		default:

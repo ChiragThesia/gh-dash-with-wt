@@ -456,6 +456,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.prView.SetSummaryViewMore()
 				m.syncSidebar()
 				return m, nil
+
+			case key.Matches(msg, keys.PRKeys.Worktree):
+				cmd = m.updateSection(m.currSectionId, prssection.SectionType, msg)
+				return m, cmd
 			}
 		case m.ctx.View == config.IssuesView:
 			switch {

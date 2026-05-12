@@ -164,6 +164,9 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 
 		case key.Matches(msg, keys.PRKeys.WatchChecks):
 			cmd = m.watchChecks()
+
+		case key.Matches(msg, keys.PRKeys.Worktree):
+			cmd = m.worktreeToggleCmd()
 		}
 
 	case tasks.UpdatePRMsg:
