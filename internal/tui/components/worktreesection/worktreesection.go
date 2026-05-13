@@ -29,6 +29,9 @@ type sessionsLoadedMsg struct {
 	Sessions []worktree.SessionEntry
 }
 
+// prStatesFetchedMsg maps PR number → live state ("OPEN"/"MERGED"/"CLOSED").
+type prStatesFetchedMsg map[int]string
+
 // RowData implements data.RowData for a session entry.
 type RowData struct {
 	Entry worktree.SessionEntry
@@ -54,6 +57,7 @@ func (d *RowData) GetUpdatedAt() time.Time { return d.Entry.Session.CreatedAt }
 type Model struct {
 	section.BaseModel
 	Sessions []worktree.SessionEntry
+	prStates map[int]string // live PR states keyed by PR number
 	wtCfg    config.WorktreeConfig
 }
 
@@ -69,14 +73,16 @@ func NewModel(id int, ctx *context.ProgramContext, wtCfg config.WorktreeConfig) 
 		LastUpdated: time.Now(),
 	})
 	m.wtCfg = wtCfg
+	m.prStates = make(map[int]string)
 	return m
 }
 
 func GetColumns(ctx *context.ProgramContext) []table.Column {
 	return []table.Column{
 		{Title: "Session", Grow: utils.BoolPtr(true)},
-		{Title: "Repos", Width: utils.IntPtr(30)},
+		{Title: "Repos", Width: utils.IntPtr(32)},
 		{Title: "PR", Width: utils.IntPtr(6)},
+		{Title: "State", Width: utils.IntPtr(10)},
 	}
 }
 
@@ -146,6 +152,14 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 		m.Sessions = msg.Sessions
 		m.SetIsLoading(false)
 		m.Table.SetRows(m.BuildRows())
+		cmds = append(cmds, m.fetchPRStatesCmd())
+
+	case prStatesFetchedMsg:
+		for num, state := range msg {
+			m.prStates[num] = state
+		}
+		cmds = append(cmds, m.cleanupTerminalSessions(map[int]string(msg))...)
+		m.Table.SetRows(m.BuildRows())
 	}
 
 	search, searchCmd := m.SearchBar.Update(msg)
@@ -180,13 +194,18 @@ func (m *Model) View() string {
 
 func (m Model) BuildRows() []table.Row {
 	var rows []table.Row
-	currItem := m.Table.GetCurrItem()
 	filtered := m.getFiltered()
-	for i, entry := range filtered {
+	for _, entry := range filtered {
 		sess := entry.Session
-		repoNames := make([]string, len(sess.Repos))
+
+		// Per-repo indicator: ⌂ if worktree dir exists on disk, · if missing.
+		repoParts := make([]string, len(sess.Repos))
 		for j, r := range sess.Repos {
-			repoNames[j] = r.Name
+			indicator := constants.NoWorktreeIcon
+			if _, err := os.Stat(r.Worktree); err == nil {
+				indicator = constants.WorktreeIcon
+			}
+			repoParts[j] = r.Name + " " + indicator
 		}
 
 		prStr := ""
@@ -194,17 +213,38 @@ func (m Model) BuildRows() []table.Row {
 			prStr = fmt.Sprintf("#%d", *sess.PRNumber)
 		}
 
-		_ = currItem == i
+		// Live-fetched state takes priority; fall back to stored value in manifest.
+		state := sess.PRState
+		if sess.PRNumber != nil {
+			if live, ok := m.prStates[*sess.PRNumber]; ok {
+				state = live
+			}
+		}
+
 		rows = append(rows, table.Row{
 			sess.Name,
-			strings.Join(repoNames, ", "),
+			strings.Join(repoParts, "  "),
 			prStr,
+			renderPRState(m.Ctx, state),
 		})
 	}
 	if rows == nil {
 		rows = []table.Row{}
 	}
 	return rows
+}
+
+func renderPRState(ctx *context.ProgramContext, state string) string {
+	switch state {
+	case "OPEN":
+		return lipgloss.NewStyle().Foreground(ctx.Styles.Colors.OpenPR).Render(constants.OpenIcon + " Open")
+	case "CLOSED":
+		return lipgloss.NewStyle().Foreground(ctx.Styles.Colors.ClosedPR).Render(constants.ClosedIcon + " Closed")
+	case "MERGED":
+		return lipgloss.NewStyle().Foreground(ctx.Styles.Colors.MergedPR).Render(constants.MergedIcon + " Merged")
+	default:
+		return ""
+	}
 }
 
 func (m *Model) getFiltered() []worktree.SessionEntry {
@@ -266,11 +306,76 @@ func (m *Model) resolveStore() string {
 	return worktree.DefaultStore()
 }
 
+// cleanupTerminalSessions deletes sessions whose live PR state is MERGED or CLOSED.
+// Safe to call per-session because each state is fetched directly for that PR —
+// not inferred from a filtered section result set.
+func (m *Model) cleanupTerminalSessions(states map[int]string) []tea.Cmd {
+	var cmds []tea.Cmd
+	for _, s := range m.Sessions {
+		if s.Session.PRNumber == nil {
+			continue
+		}
+		state := states[*s.Session.PRNumber]
+		if state == "MERGED" || state == "CLOSED" {
+			scopy := s
+			cmds = append(cmds, m.deleteSessionCmd(scopy))
+		}
+	}
+	return cmds
+}
+
 func (m *Model) loadSessionsCmd() tea.Cmd {
 	store := m.resolveStore()
 	return func() tea.Msg {
 		return sessionsLoadedMsg{Sessions: worktree.ListSessions(store)}
 	}
+}
+
+// fetchPRStatesCmd queries live PR state from the gh CLI for each PR-backed session.
+// Runs sequentially inside the bubbletea executor goroutine (which has panic recovery).
+func (m *Model) fetchPRStatesCmd() tea.Cmd {
+	sessions := m.Sessions
+	return func() tea.Msg {
+		states := make(map[int]string)
+		for _, s := range sessions {
+			if !s.Session.PR || s.Session.PRNumber == nil {
+				continue
+			}
+			prRepo := s.Session.PRRepo
+			// Old sessions lack PRRepo — derive from the first repo's git origin.
+			if prRepo == "" && len(s.Session.Repos) > 0 {
+				if u, err := git.GetOriginUrl(s.Session.Repos[0].Root); err == nil {
+					prRepo = repoFromURL(u)
+				}
+			}
+			if prRepo == "" {
+				continue
+			}
+			if state := worktree.FetchPRState(*s.Session.PRNumber, prRepo); state != "" {
+				states[*s.Session.PRNumber] = state
+			}
+		}
+		return prStatesFetchedMsg(states)
+	}
+}
+
+// repoFromURL extracts "owner/repo" from a git remote URL.
+// Handles https://host/owner/repo[.git] and git@host:owner/repo[.git].
+func repoFromURL(rawURL string) string {
+	rawURL = strings.TrimSuffix(rawURL, ".git")
+	// HTTPS form: https://host/owner/repo  (check first — "://" distinguishes from SSH)
+	if i := strings.Index(rawURL, "://"); i != -1 {
+		path := rawURL[i+3:]
+		if j := strings.Index(path, "/"); j != -1 {
+			return path[j+1:]
+		}
+		return ""
+	}
+	// SSH form: git@host:owner/repo
+	if i := strings.Index(rawURL, ":"); i != -1 {
+		return rawURL[i+1:]
+	}
+	return ""
 }
 
 func (m *Model) openSessionCmd(entry worktree.SessionEntry) tea.Cmd {

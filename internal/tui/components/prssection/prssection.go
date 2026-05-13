@@ -234,27 +234,8 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 			m.Table.SetRows(m.BuildRows())
 			m.Table.UpdateLastUpdated(time.Now())
 			m.UpdateTotalItemsCount(m.TotalCount)
-			// Auto-cleanup: delete sessions for PRs that transitioned to merged/closed
-			if prevPrs != nil {
-				for _, newPr := range msg.Prs {
-					if newPr.Primary == nil {
-						continue
-					}
-					isTerminal := newPr.Primary.State == "MERGED" || newPr.Primary.State == "CLOSED"
-					if !isTerminal {
-						continue
-					}
-					for _, old := range prevPrs {
-						if old.Primary == nil || old.Primary.Number != newPr.Primary.Number {
-							continue
-						}
-						if old.Primary.State == "OPEN" {
-							if s := worktree.FindByBranch(m.Sessions, newPr.Primary.HeadRefName, newPr.Primary.Number); s != nil {
-								cmd = tea.Batch(cmd, m.deleteWorktreeCmd(*s))
-							}
-						}
-					}
-				}
+			for _, deleteCmd := range m.cleanupTransitionedPRWorktrees(prevPrs, msg.Prs) {
+				cmd = tea.Batch(cmd, deleteCmd)
 			}
 			cmd = tea.Batch(cmd, m.loadSessionsCmd())
 		}
@@ -808,6 +789,8 @@ func (m *Model) createWorktreeCmd(pr *data.PullRequestData) tea.Cmd {
 			PR:        true,
 			PRNumber:  &prNum,
 			PRTitle:   &prTitle,
+			PRRepo:    pr.Repository.NameWithOwner,
+			PRState:   "OPEN",
 			Repos: []worktree.SessionRepo{
 				{Name: filepath.Base(repoPath), Root: repoPath, Worktree: worktreePath},
 			},
@@ -869,6 +852,38 @@ func (m *Model) worktreeDeleteCurrentCmd() tea.Cmd {
 		return nil
 	}
 	return m.deleteWorktreeCmd(*s)
+}
+
+// cleanupTransitionedPRWorktrees returns delete commands for sessions whose PRs
+// transitioned from OPEN to MERGED/CLOSED within the same in-memory list.
+// Requires prevPrs to be non-nil (populated from a prior fetch), so it never
+// fires on a fresh load. Safe because it only acts on PRs explicitly present
+// in both lists — absent PRs are ignored (absent ≠ closed).
+func (m *Model) cleanupTransitionedPRWorktrees(prevPrs, newPrs []prrow.Data) []tea.Cmd {
+	if prevPrs == nil {
+		return nil
+	}
+	var cmds []tea.Cmd
+	for _, newPr := range newPrs {
+		if newPr.Primary == nil {
+			continue
+		}
+		isTerminal := newPr.Primary.State == "MERGED" || newPr.Primary.State == "CLOSED"
+		if !isTerminal {
+			continue
+		}
+		for _, old := range prevPrs {
+			if old.Primary == nil || old.Primary.Number != newPr.Primary.Number {
+				continue
+			}
+			if old.Primary.State == "OPEN" {
+				if s := worktree.FindByBranch(m.Sessions, newPr.Primary.HeadRefName, newPr.Primary.Number); s != nil {
+					cmds = append(cmds, m.deleteWorktreeCmd(*s))
+				}
+			}
+		}
+	}
+	return cmds
 }
 
 func (m *Model) deleteWorktreeCmd(entry worktree.SessionEntry) tea.Cmd {

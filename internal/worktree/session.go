@@ -3,7 +3,10 @@ package worktree
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -25,6 +28,25 @@ type Session struct {
 	PR        bool          `json:"pr"`
 	PRNumber  *int          `json:"prNumber,omitempty"`
 	PRTitle   *string       `json:"prTitle,omitempty"`
+	PRRepo    string        `json:"prRepo,omitempty"`  // "owner/repo" for gh CLI lookups
+	PRState   string        `json:"prState,omitempty"` // "OPEN" / "MERGED" / "CLOSED"
+}
+
+// FetchPRState queries the live state of a PR via the gh CLI.
+// Returns empty string when prRepo is blank or the command fails.
+func FetchPRState(prNumber int, prRepo string) string {
+	if prRepo == "" {
+		return ""
+	}
+	out, err := exec.Command(
+		"gh", "pr", "view", strconv.Itoa(prNumber),
+		"--repo", prRepo,
+		"--json", "state", "--jq", ".state",
+	).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // SessionEntry pairs a parsed session with its directory on disk.

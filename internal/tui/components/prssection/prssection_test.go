@@ -1,16 +1,19 @@
 package prssection
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dlvhdr/gh-dash/v4/internal/config"
 	"github.com/dlvhdr/gh-dash/v4/internal/data"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/prompt"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/prrow"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/section"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/context"
+	"github.com/dlvhdr/gh-dash/v4/internal/worktree"
 )
 
 // newTestModel creates a minimal Model with the prompt confirmation box
@@ -130,4 +133,79 @@ func TestConfirmation_AllActions(t *testing.T) {
 				"explicit y should confirm for action %q", action)
 		})
 	}
+}
+
+// ---- Regression: SectionPullRequestsFetchedMsg must never delete worktrees
+// for PRs that are simply absent from the section's filtered results.
+// Each section only sees its own filter subset; absent ≠ closed.
+
+func newMinimalModel(tasks *[]string, sessions []worktree.SessionEntry) Model {
+	ctx := &context.ProgramContext{
+		Config: &config.Config{},
+		StartTask: func(task context.Task) tea.Cmd {
+			*tasks = append(*tasks, task.Id)
+			return func() tea.Msg { return nil }
+		},
+	}
+	return Model{
+		BaseModel: section.BaseModel{Ctx: ctx, PromptConfirmationBox: prompt.NewModel(ctx)},
+		Sessions:  sessions,
+	}
+}
+
+func TestTransitionCleanup_NeverFiresForAbsentPR(t *testing.T) {
+	// PR #999 session exists. newPrs only contains #100 (OPEN).
+	// #999 is absent — not present as CLOSED/MERGED, it's just filtered out.
+	// cleanupTransitionedPRWorktrees must return nothing.
+	prNum := 999
+	var tasks []string
+	m := newMinimalModel(&tasks, []worktree.SessionEntry{{
+		Dir: "/store/feat-999",
+		Session: worktree.Session{
+			Name: "feat/pr-999", Branch: "feat/pr-999",
+			PR: true, PRNumber: &prNum,
+			Repos: []worktree.SessionRepo{
+				{Name: "dcg-core", Root: "/repos/dcg-core", Worktree: "/store/feat-999/dcg-core"},
+			},
+		},
+	}})
+
+	prevPrs := []prrow.Data{
+		{Primary: &data.PullRequestData{Number: 100, State: "OPEN"}},
+	}
+	newPrs := []prrow.Data{
+		{Primary: &data.PullRequestData{Number: 100, State: "OPEN"}},
+		// #999 simply absent — not present as terminal
+	}
+
+	cmds := m.cleanupTransitionedPRWorktrees(prevPrs, newPrs)
+
+	require.Empty(t, cmds, "must not queue deletion for PR absent from results")
+	for _, id := range tasks {
+		require.False(t, strings.HasPrefix(id, "worktree_delete_"),
+			"must not start delete task for absent PR; got: %s", id)
+	}
+}
+
+func TestTransitionCleanup_NeverFiresOnFirstLoad(t *testing.T) {
+	// prevPrs == nil means first load — no prior state to compare against.
+	// Must never clean up regardless of what newPrs contains.
+	prNum := 123
+	var tasks []string
+	m := newMinimalModel(&tasks, []worktree.SessionEntry{{
+		Dir: "/store/feat",
+		Session: worktree.Session{
+			Name: "feat", Branch: "feat",
+			PR: true, PRNumber: &prNum,
+			Repos: []worktree.SessionRepo{
+				{Name: "dcg-core", Root: "/repos/dcg-core", Worktree: "/store/feat/dcg-core"},
+			},
+		},
+	}})
+
+	cmds := m.cleanupTransitionedPRWorktrees(nil, []prrow.Data{
+		{Primary: &data.PullRequestData{Number: 123, State: "MERGED", HeadRefName: "feat"}},
+	})
+
+	require.Empty(t, cmds, "must not clean up on first load (prevPrs == nil)")
 }

@@ -11,18 +11,19 @@ tasks:
     desc: Run
 
   build:
-    - go build .
+    - go build -o gh-dash .
 
   uninstall:
     cmds:
-      - gh ext remove dash
+      - gh ext remove dash 2>/dev/null || true
 
   install:
     cmds:
       - task: build
-      - task: uninstall
-      - echo "🕐 Installing local build..." && gh ext install .
-      - gh dash --version
+      - echo "🕐 Installing local build..."
+      - go build -o ~/.local/share/gh/extensions/gh-dash/gh-dash .
+      - codesign --sign - --force --preserve-metadata=entitlements ~/.local/share/gh/extensions/gh-dash/gh-dash
+      - GH_HOST=code.devsnc.com gh dash --version
 
   install:prod:
     cmds:
