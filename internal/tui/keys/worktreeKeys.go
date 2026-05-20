@@ -3,9 +3,10 @@ package keys
 import "charm.land/bubbles/v2/key"
 
 type WorktreeKeyMap struct {
-	Open   key.Binding
-	Delete key.Binding
-	New    key.Binding
+	Open    key.Binding
+	Delete  key.Binding
+	New     key.Binding
+	AddRepo key.Binding
 }
 
 var WorktreeKeys = WorktreeKeyMap{
@@ -21,6 +22,10 @@ var WorktreeKeys = WorktreeKeyMap{
 		key.WithKeys("n"),
 		key.WithHelp("n", "new session"),
 	),
+	AddRepo: key.NewBinding(
+		key.WithKeys("a"),
+		key.WithHelp("a", "add repo"),
+	),
 }
 
 func WorktreeFullHelp() []key.Binding {
@@ -28,5 +33,6 @@ func WorktreeFullHelp() []key.Binding {
 		WorktreeKeys.Open,
 		WorktreeKeys.Delete,
 		WorktreeKeys.New,
+		WorktreeKeys.AddRepo,
 	}
 }

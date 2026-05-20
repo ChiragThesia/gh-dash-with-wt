@@ -127,6 +127,21 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 							cmd = m.deleteSessionCmd(*entry)
 						}
 					}
+				case "add-repo":
+					if input != "" {
+						if entry := m.getCurrEntry(); entry != nil {
+							var repoNames []string
+							for _, r := range strings.Split(input, ",") {
+								r = strings.TrimSpace(r)
+								if r != "" {
+									repoNames = append(repoNames, r)
+								}
+							}
+							if len(repoNames) > 0 {
+								cmd = m.addReposCmd(*entry, repoNames)
+							}
+						}
+					}
 				}
 				m.PromptConfirmationBox.Reset()
 				blinkCmd := m.SetIsPromptConfirmationShown(false)
@@ -146,6 +161,11 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 		case key.Matches(msg, keys.WorktreeKeys.New):
 			m.SetPromptConfirmationAction("new")
 			cmd = m.SetIsPromptConfirmationShown(true)
+		case key.Matches(msg, keys.WorktreeKeys.AddRepo):
+			if entry := m.getCurrEntry(); entry != nil {
+				m.SetPromptConfirmationAction("add-repo")
+				cmd = m.SetIsPromptConfirmationShown(true)
+			}
 		}
 
 	case sessionsLoadedMsg:
@@ -531,6 +551,84 @@ func (m *Model) createSessionCmd(name string, repoFilter []string) tea.Cmd {
 	})
 }
 
+func (m *Model) addReposCmd(entry worktree.SessionEntry, repoNames []string) tea.Cmd {
+	store := m.resolveStore()
+	wtCfg := m.Ctx.Config.Worktrees
+	taskId := fmt.Sprintf("wt_addrepo_%s", entry.Session.Name)
+	startCmd := m.Ctx.StartTask(context.Task{
+		Id:           taskId,
+		StartText:    fmt.Sprintf("Adding repos to %s...", entry.Session.Name),
+		FinishedText: fmt.Sprintf("Added repos to %s", entry.Session.Name),
+		State:        context.TaskStart,
+	})
+
+	// Build set of repos already in session to skip duplicates.
+	existing := make(map[string]bool, len(entry.Session.Repos))
+	for _, r := range entry.Session.Repos {
+		existing[r.Name] = true
+	}
+
+	return tea.Batch(startCmd, func() tea.Msg {
+		branch := entry.Session.Branch
+		sess := entry.Session
+		var added []string
+
+		for _, alias := range repoNames {
+			if existing[alias] {
+				continue
+			}
+			rp, ok := wtCfg.Repos[alias]
+			if !ok {
+				continue
+			}
+			repoPath := worktree.ExpandTilde(rp)
+			wtPath := filepath.Join(entry.Dir, alias)
+			base := git.GetDefaultBranch(repoPath)
+			git.FetchBranch(repoPath, base) //nolint:errcheck
+
+			var addErr error
+			if git.BranchExists(repoPath, branch) {
+				addErr = git.AddExistingWorktree(repoPath, wtPath, branch)
+			} else {
+				addErr = git.AddWorktree(repoPath, wtPath, branch)
+			}
+			if addErr != nil {
+				continue
+			}
+			sess.Repos = append(sess.Repos, worktree.SessionRepo{
+				Name:     alias,
+				Root:     repoPath,
+				Worktree: wtPath,
+			})
+			added = append(added, wtPath)
+		}
+
+		if len(added) > 0 {
+			if err := worktree.WriteSession(entry.Dir, &sess); err != nil {
+				return constants.TaskFinishedMsg{SectionId: m.Id, SectionType: SectionType, TaskId: taskId, Err: err}
+			}
+			repoPaths := make([]string, len(sess.Repos))
+			for i, r := range sess.Repos {
+				repoPaths[i] = r.Worktree
+			}
+			worktree.OpenInITerm2(worktree.PaneConfig{ //nolint:errcheck
+				SessionDir:  entry.Dir,
+				RepoPaths:   repoPaths,
+				SessionName: sess.Name,
+				IDE:         wtCfg.IDE,
+				IdeCmd:      wtCfg.IdeCmd,
+			})
+		}
+
+		return constants.TaskFinishedMsg{
+			SectionId:   m.Id,
+			SectionType: SectionType,
+			TaskId:      taskId,
+			Msg:         sessionsLoadedMsg{Sessions: worktree.ListSessions(store)},
+		}
+	})
+}
+
 func (m *Model) GetPromptConfirmation() string {
 	if !m.IsPromptConfirmationShown {
 		return ""
@@ -541,6 +639,8 @@ func (m *Model) GetPromptConfirmation() string {
 		prompt = "branch[:repo1,repo2] (empty repos = all): "
 	case "delete":
 		prompt = "Delete session and worktrees? (Y/n) "
+	case "add-repo":
+		prompt = "repos to add (comma-sep): "
 	}
 	m.PromptConfirmationBox.SetPrompt(prompt)
 	return m.Ctx.Styles.ListViewPort.PagerStyle.Render(m.PromptConfirmationBox.View())
