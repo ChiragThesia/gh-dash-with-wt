@@ -487,6 +487,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case key.Matches(msg, keys.PRKeys.WorktreeDelete):
 				cmd = m.updateSection(m.currSectionId, prssection.SectionType, msg)
 				return m, cmd
+
+			case key.Matches(msg, keys.PRKeys.WorktreeAddRepo):
+				cmd = m.updateSection(m.currSectionId, prssection.SectionType, msg)
+				return m, cmd
 			}
 		case m.ctx.View == config.IssuesView:
 			switch {
