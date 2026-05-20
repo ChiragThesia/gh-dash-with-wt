@@ -531,7 +531,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch {
 			case key.Matches(msg, keys.WorktreeKeys.Open),
 				key.Matches(msg, keys.WorktreeKeys.Delete),
-				key.Matches(msg, keys.WorktreeKeys.New):
+				key.Matches(msg, keys.WorktreeKeys.New),
+				key.Matches(msg, keys.WorktreeKeys.AddRepo):
 				cmd = m.updateSection(0, worktreesection.SectionType, msg)
 				return m, cmd
 			case key.Matches(msg, keys.PRKeys.ViewIssues):
