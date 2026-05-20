@@ -517,7 +517,7 @@ func TestUpdate_DeleteKey_ShowsPrompt(t *testing.T) {
 func TestUpdate_AddRepoKey_WithSession_ShowsPrompt(t *testing.T) {
 	var tasks []string
 	m := newKeyModel(&tasks, []worktree.SessionEntry{newPRSession(1, "dev/r")}, config.WorktreeConfig{})
-	msg := tea.KeyPressMsg{Code: 'a'}
+	msg := tea.KeyPressMsg{Code: 'f'}
 	m.Update(msg)
 	require.True(t, m.IsPromptConfirmationShown)
 	require.Equal(t, "add-repo", m.PromptConfirmationAction)
@@ -526,7 +526,7 @@ func TestUpdate_AddRepoKey_WithSession_ShowsPrompt(t *testing.T) {
 func TestUpdate_AddRepoKey_NoSessions_NoPrompt(t *testing.T) {
 	var tasks []string
 	m := newKeyModel(&tasks, nil, config.WorktreeConfig{})
-	msg := tea.KeyPressMsg{Code: 'a'}
+	msg := tea.KeyPressMsg{Code: 'f'}
 	m.Update(msg)
 	require.False(t, m.IsPromptConfirmationShown,
 		"a with no selected session must not open prompt")

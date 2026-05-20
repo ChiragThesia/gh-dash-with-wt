@@ -503,6 +503,10 @@ func (m *BaseModel) GetPromptConfirmation() string {
 			prompt = "Enter PR title: "
 		case m.PromptConfirmationAction == "add-repo" && m.Ctx.View == config.PRsView:
 			prompt = "repos to add (comma-sep): "
+		case m.PromptConfirmationAction == "remove-repo" && m.Ctx.View == config.PRsView:
+			prompt = "repos to remove (comma-sep): "
+		case m.PromptConfirmationAction == "remove-repo" && m.Ctx.View == config.WorktreeView:
+			prompt = "repos to remove (comma-sep): "
 		case m.PromptConfirmationAction == "done_all" && m.Ctx.View == config.NotificationsView:
 			prompt = "Are you sure you want to mark all as done? (Y/n) "
 		}

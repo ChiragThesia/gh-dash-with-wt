@@ -102,7 +102,7 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 				action := m.GetPromptConfirmationAction()
 				pr := m.GetCurrRow()
 				sid := tasks.SectionIdentifier{Id: m.Id, Type: SectionType}
-				if action == "add-repo" && input != "" {
+				if (action == "add-repo" || action == "remove-repo") && input != "" {
 					if prData, ok := pr.(*prrow.Data); ok && prData.Primary != nil {
 						if s := worktree.FindByBranch(m.Sessions, prData.Primary.HeadRefName, prData.Primary.Number); s != nil {
 							var repoNames []string
@@ -113,7 +113,11 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 								}
 							}
 							if len(repoNames) > 0 {
-								cmd = m.addReposCmd(*s, repoNames)
+								if action == "add-repo" {
+									cmd = m.addReposCmd(*s, repoNames)
+								} else {
+									cmd = m.removeReposCmd(*s, repoNames)
+								}
 							}
 						}
 					}
@@ -191,6 +195,16 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 				if prData, ok := row.(*prrow.Data); ok && prData.Primary != nil {
 					if worktree.FindByBranch(m.Sessions, prData.Primary.HeadRefName, prData.Primary.Number) != nil {
 						m.SetPromptConfirmationAction("add-repo")
+						cmd = m.SetIsPromptConfirmationShown(true)
+					}
+				}
+			}
+
+		case key.Matches(msg, keys.PRKeys.WorktreeRemoveRepo):
+			if row := m.GetCurrRow(); row != nil {
+				if prData, ok := row.(*prrow.Data); ok && prData.Primary != nil {
+					if worktree.FindByBranch(m.Sessions, prData.Primary.HeadRefName, prData.Primary.Number) != nil {
+						m.SetPromptConfirmationAction("remove-repo")
 						cmd = m.SetIsPromptConfirmationShown(true)
 					}
 				}
@@ -973,6 +987,41 @@ func (m *Model) addReposCmd(entry worktree.SessionEntry, repoNames []string) tea
 				IdeCmd:      wtCfg.IdeCmd,
 			})
 		}
+		return constants.TaskFinishedMsg{
+			SectionId:   m.Id,
+			SectionType: SectionType,
+			TaskId:      taskId,
+			Msg:         sessionsLoadedMsg{Sessions: worktree.ListSessions(store)},
+		}
+	})
+}
+
+func (m *Model) removeReposCmd(entry worktree.SessionEntry, repoNames []string) tea.Cmd {
+	store := m.resolveStore()
+	taskId := fmt.Sprintf("wt_removerepo_%s", entry.Session.Name)
+	startCmd := m.Ctx.StartTask(context.Task{
+		Id:           taskId,
+		StartText:    fmt.Sprintf("Removing repos from %s...", entry.Session.Name),
+		FinishedText: fmt.Sprintf("Removed repos from %s", entry.Session.Name),
+		State:        context.TaskStart,
+	})
+	toRemove := make(map[string]bool, len(repoNames))
+	for _, r := range repoNames {
+		toRemove[r] = true
+	}
+	return tea.Batch(startCmd, func() tea.Msg {
+		sess := entry.Session
+		var kept []worktree.SessionRepo
+		for _, r := range sess.Repos {
+			if toRemove[r.Name] {
+				git.RemoveWorktree(r.Root, r.Worktree) //nolint:errcheck
+				git.PruneWorktrees(r.Root)
+			} else {
+				kept = append(kept, r)
+			}
+		}
+		sess.Repos = kept
+		worktree.WriteSession(entry.Dir, &sess) //nolint:errcheck
 		return constants.TaskFinishedMsg{
 			SectionId:   m.Id,
 			SectionType: SectionType,

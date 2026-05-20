@@ -488,7 +488,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = m.updateSection(m.currSectionId, prssection.SectionType, msg)
 				return m, cmd
 
-			case key.Matches(msg, keys.PRKeys.WorktreeAddRepo):
+			case key.Matches(msg, keys.PRKeys.WorktreeAddRepo),
+				key.Matches(msg, keys.PRKeys.WorktreeRemoveRepo):
 				cmd = m.updateSection(m.currSectionId, prssection.SectionType, msg)
 				return m, cmd
 			}
@@ -536,7 +537,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case key.Matches(msg, keys.WorktreeKeys.Open),
 				key.Matches(msg, keys.WorktreeKeys.Delete),
 				key.Matches(msg, keys.WorktreeKeys.New),
-				key.Matches(msg, keys.WorktreeKeys.AddRepo):
+				key.Matches(msg, keys.WorktreeKeys.AddRepo),
+				key.Matches(msg, keys.WorktreeKeys.RemoveRepo):
 				cmd = m.updateSection(0, worktreesection.SectionType, msg)
 				return m, cmd
 			case key.Matches(msg, keys.PRKeys.ViewIssues):

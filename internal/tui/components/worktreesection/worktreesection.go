@@ -142,6 +142,21 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 							}
 						}
 					}
+				case "remove-repo":
+					if input != "" {
+						if entry := m.getCurrEntry(); entry != nil {
+							var repoNames []string
+							for _, r := range strings.Split(input, ",") {
+								r = strings.TrimSpace(r)
+								if r != "" {
+									repoNames = append(repoNames, r)
+								}
+							}
+							if len(repoNames) > 0 {
+								cmd = m.removeReposCmd(*entry, repoNames)
+							}
+						}
+					}
 				}
 				m.PromptConfirmationBox.Reset()
 				blinkCmd := m.SetIsPromptConfirmationShown(false)
@@ -164,6 +179,11 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 		case key.Matches(msg, keys.WorktreeKeys.AddRepo):
 			if entry := m.getCurrEntry(); entry != nil {
 				m.SetPromptConfirmationAction("add-repo")
+				cmd = m.SetIsPromptConfirmationShown(true)
+			}
+		case key.Matches(msg, keys.WorktreeKeys.RemoveRepo):
+			if entry := m.getCurrEntry(); entry != nil {
+				m.SetPromptConfirmationAction("remove-repo")
 				cmd = m.SetIsPromptConfirmationShown(true)
 			}
 		}
@@ -670,6 +690,41 @@ func (m *Model) addReposCmd(entry worktree.SessionEntry, repoNames []string) tea
 	})
 }
 
+func (m *Model) removeReposCmd(entry worktree.SessionEntry, repoNames []string) tea.Cmd {
+	store := m.resolveStore()
+	taskId := fmt.Sprintf("wt_removerepo_%s", entry.Session.Name)
+	startCmd := m.Ctx.StartTask(context.Task{
+		Id:           taskId,
+		StartText:    fmt.Sprintf("Removing repos from %s...", entry.Session.Name),
+		FinishedText: fmt.Sprintf("Removed repos from %s", entry.Session.Name),
+		State:        context.TaskStart,
+	})
+	toRemove := make(map[string]bool, len(repoNames))
+	for _, r := range repoNames {
+		toRemove[r] = true
+	}
+	return tea.Batch(startCmd, func() tea.Msg {
+		sess := entry.Session
+		var kept []worktree.SessionRepo
+		for _, r := range sess.Repos {
+			if toRemove[r.Name] {
+				git.RemoveWorktree(r.Root, r.Worktree) //nolint:errcheck
+				git.PruneWorktrees(r.Root)
+			} else {
+				kept = append(kept, r)
+			}
+		}
+		sess.Repos = kept
+		worktree.WriteSession(entry.Dir, &sess) //nolint:errcheck
+		return constants.TaskFinishedMsg{
+			SectionId:   m.Id,
+			SectionType: SectionType,
+			TaskId:      taskId,
+			Msg:         sessionsLoadedMsg{Sessions: worktree.ListSessions(store)},
+		}
+	})
+}
+
 func (m *Model) GetPromptConfirmation() string {
 	if !m.IsPromptConfirmationShown {
 		return ""
@@ -682,6 +737,8 @@ func (m *Model) GetPromptConfirmation() string {
 		prompt = "Delete session and worktrees? (Y/n) "
 	case "add-repo":
 		prompt = "repos to add (comma-sep): "
+	case "remove-repo":
+		prompt = "repos to remove (comma-sep): "
 	}
 	m.PromptConfirmationBox.SetPrompt(prompt)
 	return m.Ctx.Styles.ListViewPort.PagerStyle.Render(m.PromptConfirmationBox.View())

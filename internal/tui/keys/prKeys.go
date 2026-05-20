@@ -32,6 +32,7 @@ type PRKeyMap struct {
 	Worktree             key.Binding
 	WorktreeDelete       key.Binding
 	WorktreeAddRepo      key.Binding
+	WorktreeRemoveRepo   key.Binding
 }
 
 var PRKeys = PRKeyMap{
@@ -120,8 +121,12 @@ var PRKeys = PRKeyMap{
 		key.WithHelp("Z", "worktree (delete)"),
 	),
 	WorktreeAddRepo: key.NewBinding(
-		key.WithKeys("y"),
-		key.WithHelp("y", "worktree (add repo)"),
+		key.WithKeys("f"),
+		key.WithHelp("f", "worktree (add repo)"),
+	),
+	WorktreeRemoveRepo: key.NewBinding(
+		key.WithKeys("F"),
+		key.WithHelp("F", "worktree (remove repo)"),
 	),
 }
 
@@ -148,6 +153,7 @@ func PRFullHelp() []key.Binding {
 		PRKeys.Worktree,
 		PRKeys.WorktreeDelete,
 		PRKeys.WorktreeAddRepo,
+		PRKeys.WorktreeRemoveRepo,
 	}
 }
 
@@ -218,6 +224,8 @@ func rebindPRKeys(keys []config.Keybinding) error {
 			key = &PRKeys.WorktreeDelete
 		case "worktreeAddRepo":
 			key = &PRKeys.WorktreeAddRepo
+		case "worktreeRemoveRepo":
+			key = &PRKeys.WorktreeRemoveRepo
 		case "summaryViewMore":
 			key = &PRKeys.SummaryViewMore
 		default:
