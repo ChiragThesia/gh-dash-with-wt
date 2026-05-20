@@ -32,6 +32,36 @@ type Session struct {
 	PRState   string        `json:"prState,omitempty"` // "OPEN" / "MERGED" / "CLOSED"
 }
 
+// LookupPRByBranch finds an open PR for branch in prRepo via the gh CLI.
+// Returns number, title, state and found=true on success.
+// Intentionally returns found=false for non-OPEN PRs — callers should not
+// backfill sessions for merged/closed PRs to avoid accidental auto-deletion.
+func LookupPRByBranch(branch, prRepo string) (number int, title, state string, found bool) {
+	if branch == "" || prRepo == "" {
+		return
+	}
+	out, err := exec.Command(
+		"gh", "pr", "view", branch,
+		"--repo", prRepo,
+		"--json", "number,title,state",
+	).Output()
+	if err != nil {
+		return
+	}
+	var payload struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		State  string `json:"state"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return
+	}
+	if payload.State != "OPEN" {
+		return
+	}
+	return payload.Number, payload.Title, payload.State, true
+}
+
 // FetchPRState queries the live state of a PR via the gh CLI.
 // Returns empty string when prRepo is blank or the command fails.
 func FetchPRState(prNumber int, prRepo string) string {

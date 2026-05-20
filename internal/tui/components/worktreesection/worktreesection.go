@@ -352,21 +352,43 @@ func (m *Model) loadSessionsCmd() tea.Cmd {
 }
 
 // fetchPRStatesCmd queries live PR state from the gh CLI for each PR-backed session.
-// Runs sequentially inside the bubbletea executor goroutine (which has panic recovery).
+// For sessions without PR metadata (e.g. created via the 'n' key or the wt CLI),
+// it attempts to find a matching open PR by branch name and backfills the manifest.
+// When any backfill occurs the sessions list is reloaded so the UI picks up the
+// new PR fields; otherwise the normal prStatesFetchedMsg is returned.
 func (m *Model) fetchPRStatesCmd() tea.Cmd {
 	sessions := m.Sessions
+	store := m.resolveStore()
 	return func() tea.Msg {
 		states := make(map[int]string)
+		backfilled := false
+
 		for _, s := range sessions {
 			if !s.Session.PR || s.Session.PRNumber == nil {
+				// Derive repo from git origin for the lookup.
+				prRepo := derivePRRepo(s)
+				if prRepo == "" {
+					continue
+				}
+				num, title, state, found := worktree.LookupPRByBranch(s.Session.Branch, prRepo)
+				if !found {
+					continue
+				}
+				// Only backfill OPEN PRs — merged/closed would trigger auto-delete.
+				updated := s.Session
+				updated.PR = true
+				updated.PRNumber = &num
+				updated.PRTitle = &title
+				updated.PRRepo = prRepo
+				updated.PRState = state
+				worktree.WriteSession(s.Dir, &updated) //nolint:errcheck
+				backfilled = true
 				continue
 			}
+
 			prRepo := s.Session.PRRepo
-			// Old sessions lack PRRepo — derive from the first repo's git origin.
-			if prRepo == "" && len(s.Session.Repos) > 0 {
-				if u, err := git.GetOriginUrl(s.Session.Repos[0].Root); err == nil {
-					prRepo = repoFromURL(u)
-				}
+			if prRepo == "" {
+				prRepo = derivePRRepo(s)
 			}
 			if prRepo == "" {
 				continue
@@ -375,8 +397,27 @@ func (m *Model) fetchPRStatesCmd() tea.Cmd {
 				states[*s.Session.PRNumber] = state
 			}
 		}
+
+		// When manifests were rewritten, reload from disk so the UI sees the PR fields.
+		if backfilled {
+			return sessionsLoadedMsg{Sessions: worktree.ListSessions(store)}
+		}
 		return prStatesFetchedMsg(states)
 	}
+}
+
+// derivePRRepo returns the "owner/repo" string for a session by checking the stored
+// PRRepo field first, then falling back to the git origin of the first repo.
+func derivePRRepo(s worktree.SessionEntry) string {
+	if s.Session.PRRepo != "" {
+		return s.Session.PRRepo
+	}
+	if len(s.Session.Repos) > 0 {
+		if u, err := git.GetOriginUrl(s.Session.Repos[0].Root); err == nil {
+			return repoFromURL(u)
+		}
+	}
+	return ""
 }
 
 // repoFromURL extracts "owner/repo" from a git remote URL.
