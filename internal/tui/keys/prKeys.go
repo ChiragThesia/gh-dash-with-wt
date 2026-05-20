@@ -120,8 +120,8 @@ var PRKeys = PRKeyMap{
 		key.WithHelp("Z", "worktree (delete)"),
 	),
 	WorktreeAddRepo: key.NewBinding(
-		key.WithKeys("r"),
-		key.WithHelp("r", "worktree (add repo)"),
+		key.WithKeys("y"),
+		key.WithHelp("y", "worktree (add repo)"),
 	),
 }
 
